@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>کال گروهی</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;text-align:center;padding:20px}
+input,button{font-size:18px;padding:12px;margin:8px;border-radius:8px;border:0}
+button{background:#2e7d32;color:#fff}
+#leave{background:#c62828;display:none}
+#status{margin:16px;color:#9ad}
+</style>
+</head>
+<body>
+<h2>کال گروهی</h2>
+<input id="room" placeholder="اسم اتاق">
+<br>
+<button id="join">ورود به کال</button>
+<button id="leave">خروج</button>
+<div id="status"></div>
+<div id="audios"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const ICE = { iceServers: [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" }
+] };
+const $ = (id) => document.getElementById(id);
+const peers = {};
+let socket, localStream;
+
+function setStatus(t) { $("status").textContent = t; }
+
+function createPeer(id, initiator) {
+  const pc = new RTCPeerConnection(ICE);
+  peers[id] = pc;
+  localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+  pc.onicecandidate = (e) => {
+    if (e.candidate) socket.emit("signal", { to: id, data: { candidate: e.candidate } });
+  };
+  pc.ontrack = (e) => {
+    let a = document.getElementById("a_" + id);
+    if (!a) {
+      a = document.createElement("audio");
+      a.id = "a_" + id;
+      a.autoplay = true;
+      $("audios").appendChild(a);
+    }
+    a.srcObject = e.streams[0];
+  };
+  pc.onconnectionstatechange = () => {
+    setStatus("وضعیت اتصال: " + pc.connectionState);
+  };
+  if (initiator) {
+    pc.createOffer()
+      .then((o) => pc.setLocalDescription(o))
+      .then(() => socket.emit("signal", { to: id, data: { sdp: pc.localDescription } }));
+  }
+  return pc;
+}
+
+async function join() {
+  const room = $("room").value.trim();
+  if (!room) { setStatus("اسم اتاق رو بنویس"); return; }
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true }
+    });
+  } catch (e) {
+    setStatus("دسترسی میکروفون داده نشد");
+    return;
+  }
+  socket = io();
+  socket.on("connect", () => socket.emit("join", room));
+  socket.on("full", () => { setStatus("اتاق پر است"); });
+  socket.on("peers", (ids) => {
+    setStatus("وارد اتاق شدی");
+    ids.forEach((id) => createPeer(id, true));
+  });
+  socket.on("signal", async ({ from, data }) => {
+    const pc = peers[from] || createPeer(from, false);
+    if (data.sdp) {
+      await pc.setRemoteDescription(data.sdp);
+      if (data.sdp.type === "offer") {
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        socket.emit("signal", { to: from, data: { sdp: pc.localDescription } });
+      }
+    } else if (data.candidate) {
+      try { await pc.addIceCandidate(data.candidate); } catch (e) {}
+    }
+  });
+  socket.on("left", (id) => {
+    if (peers[id]) { peers[id].close(); delete peers[id]; }
+    const a = document.getElementById("a_" + id);
+    if (a) a.remove();
+  });
+  $("join").style.display = "none";
+  $("leave").style.display = "inline-block";
+}
+
+$("join").onclick = join;
+$("leave").onclick = () => location.reload();
+</script>
+</body>
+</html>
