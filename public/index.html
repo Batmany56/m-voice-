@@ -227,6 +227,7 @@ var ICE = { iceServers: [
 var $ = function (id) { return document.getElementById(id); };
 var socket = io();
 var conns = {};
+var chains = {};
 var P = {};
 var reqs = {};
 var me = { name: "", muted: false, speaking: false };
@@ -502,6 +503,8 @@ function createPeer(id, initiator) {
     }
     a.srcObject = e.streams[0];
     if (P[id]) a.volume = P[id].vol / 100;
+    var pp = a.play();
+    if (pp && pp.catch) pp.catch(function () {});
   };
   pc.onconnectionstatechange = function () {
     if (P[id]) {
@@ -621,26 +624,29 @@ socket.on("joined", function (p) {
   refreshAll();
 });
 
-socket.on("signal", async function (m) {
-  try {
-    var from = m.from, data = m.data;
-    if (!P[from]) ensurePerson(from, "Guest", false);
-    var pc = conns[from] || createPeer(from, false);
-    if (data.sdp) {
-      await pc.setRemoteDescription(data.sdp);
-      if (data.sdp.type === "offer") {
-        var ans = await pc.createAnswer();
-        await pc.setLocalDescription(ans);
-        socket.emit("signal", { to: from, data: { sdp: pc.localDescription } });
+socket.on("signal", function (m) {
+  var from = m.from, data = m.data;
+  if (!P[from]) ensurePerson(from, "Guest", false);
+  var pc = conns[from] || createPeer(from, false);
+  chains[from] = (chains[from] || Promise.resolve()).then(async function () {
+    try {
+      if (data.sdp) {
+        await pc.setRemoteDescription(data.sdp);
+        if (data.sdp.type === "offer") {
+          var ans = await pc.createAnswer();
+          await pc.setLocalDescription(ans);
+          socket.emit("signal", { to: from, data: { sdp: pc.localDescription } });
+        }
+      } else if (data.candidate) {
+        await pc.addIceCandidate(data.candidate);
       }
-    } else if (data.candidate) {
-      await pc.addIceCandidate(data.candidate);
-    }
-  } catch (e) {}
+    } catch (e) {}
+  });
 });
 
 socket.on("left", function (id) {
   if (conns[id]) { conns[id].close(); delete conns[id]; }
+  delete chains[id];
   var a = document.getElementById("a_" + id);
   if (a) a.remove();
   if (P[id]) { P[id].row.remove(); delete P[id]; }
